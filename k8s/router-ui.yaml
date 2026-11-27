@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chat-router
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: chat-router
+  template:
+    metadata:
+      labels:
+        app: chat-router
+    spec:
+      containers:
+        - name: router
+          image: us-central1-docker.pkg.dev/<YOUR_GCP_PROJECT_ID>/gpu-lb-repo/gpu-lb-router:latest
+          ports:
+            - containerPort: 8000
+          env:
+            - name: MOCK_MODE
+              value: "false"
+            - name: BACKENDS
+              value: "l4=http://vllm-l4:8000,t4=http://vllm-t4:8000"
+            - name: MODEL_NAME
+              value: "Qwen/Qwen2.5-1.5B-Instruct"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chat-router
+spec:
+  selector:
+    app: chat-router
+  ports:
+    - port: 80
+      targetPort: 8000

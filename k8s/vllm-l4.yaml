@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-l4
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vllm-l4
+  template:
+    metadata:
+      labels:
+        app: vllm-l4
+    spec:
+      nodeSelector:
+        gpu-tier: l4
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:latest
+          args:
+            - "--model"
+            - "Qwen/Qwen2.5-1.5B-Instruct"
+            - "--dtype"
+            - "float16"
+            - "--max-model-len"
+            - "2048"
+            - "--gpu-memory-utilization"
+            - "0.85"
+          ports:
+            - containerPort: 8000
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-l4
+spec:
+  selector:
+    app: vllm-l4
+  ports:
+    - port: 8000
+      targetPort: 8000

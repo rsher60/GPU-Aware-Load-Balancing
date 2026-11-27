@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>GKE GPU Load Balancing Demo</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+    .row { display: flex; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap; }
+    .card { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; flex: 1; min-width: 220px; }
+    #log { background: #111; color: #0f0; padding: 1rem; border-radius: 8px; height: 340px; overflow-y: auto; font-family: monospace; font-size: 13px; }
+    input[type="text"] { flex: 1; padding: 0.5rem; }
+    button { padding: 0.5rem 0.9rem; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h2>GPU vs. Standard Load Balancing on GKE</h2>
+  <div class="row">
+    <label>Routing Mode:
+      <select id="mode">
+        <option value="gpu_aware">GPU-Aware (Queue + KV Cache + Tier)</option>
+        <option value="round_robin">Standard Round-Robin</option>
+      </select>
+    </label>
+    <button onclick="runBurst()">Run Mixed Burst (1 Heavy + 6 Short)</button>
+    <button onclick="refreshStatus()">Refresh Backend Load</button>
+  </div>
+
+  <div class="row" id="cards"></div>
+
+  <div class="row">
+    <input id="prompt" type="text" value="Explain KV cache in two short sentences." />
+    <button onclick="sendPrompt(document.getElementById('prompt').value, 60)">Send</button>
+  </div>
+
+  <div id="log"></div>
+
+  <script>
+    const logEl = document.getElementById("log");
+    function log(msg) {
+      logEl.innerHTML += msg + "<br/>";
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    async function refreshStatus() {
+      const res = await fetch("/status");
+      const data = await res.json();
+      const cards = document.getElementById("cards");
+      cards.innerHTML = data.backends.map(b => `
+        <div class="card">
+          <strong>${b.name.toUpperCase()}</strong><br/>
+          Served: ${b.served_count} | Running: ${b.running} | Waiting: ${b.waiting}<br/>
+          KV Cache: ${(b.kv_cache * 100).toFixed(0)}%
+        </div>
+      `).join("");
+    }
+
+    async function sendPrompt(prompt, maxTokens) {
+      const mode = document.getElementById("mode").value;
+      const res = await fetch("/chat/stream", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ prompt, max_tokens: maxTokens, mode })
+      });
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let metaShown = false;
+      let textOut = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n\n");
+        buf = lines.pop();
+        for (const l of lines) {
+          if (!l.startsWith("data: ")) continue;
+          const ev = JSON.parse(l.slice(6));
+          if (ev.meta && !metaShown) {
+            metaShown = true;
+            log(`[<b>${ev.backend}</b> | TTFT: ${ev.ttft_ms}ms] `);
+          } else if (ev.token) {
+            textOut += ev.token;
+          } else if (ev.raw && ev.raw.choices) {
+            const delta = ev.raw.choices[0]?.delta?.content || "";
+            textOut += delta;
+          } else if (ev.done) {
+            log(`&nbsp;&nbsp;→ ${textOut}`);
+            refreshStatus();
+          }
+        }
+      }
+    }
+
+    async function runBurst() {
+      const heavyPrompt = "Write a detailed architecture breakdown of distributed LLM inference, KV-cache paging, prefill vs decode phases, and GPU scheduling. " + "Context padding. ".repeat(40);
+      const tasks = [
+        sendPrompt(heavyPrompt, 220),
+        ...Array.from({ length: 6 }, (_, i) => sendPrompt(`Quick check #${i + 1}: 1+1?`, 20))
+      ];
+      await Promise.all(tasks);
+    }
+
+    refreshStatus();
+  </script>
+</body>
+</html>
